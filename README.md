@@ -55,6 +55,7 @@ sig
   type egraph
 
   val empty : unit -> egraph
+  exception InvalidId of id
 
   val find         : egraph -> id -> id
   val equivalent   : egraph -> id -> id -> bool
@@ -74,6 +75,7 @@ sig
 
   exception UnboundPatternVar of string
   exception NoExtraction
+  exception NegativeCycle
   val extract : (string -> int) -> egraph -> id -> term
 end
 ```
@@ -159,14 +161,14 @@ examples/
   demo.sml       hashcons/congruence/rewrite/saturation/extraction walkthrough
 test/
   harness.sml    shared assertion harness
-  test.sml       44 checks against a small fixed term language
+  test.sml       61 checks against a small fixed term language
   entry.sml / main.sml
 tools/polybuild  Poly/ML build wrapper
 ```
 
 ## Tests
 
-44 deterministic checks: hashcons structural dedup on `addTerm`/`addEnode`;
+61 deterministic checks: hashcons structural dedup on `addTerm`/`addEnode`;
 union-find `find`/`merge`/`equivalent` including idempotent re-merging and
 transitivity; congruence propagation through one and two levels of nested
 terms (`f(a,b)`/`f(a,c)` merging when `b`/`c` merge, cascading to
@@ -175,10 +177,12 @@ commutativity, multiplicative identity, and a no-match case); equality
 saturation reaching a fixpoint before an iteration cap on
 `(a * 2) / 2 -> a`; minimum-cost extraction under both a unit cost function
 and custom weighted cost functions that must change which representative is
-picked; and error paths (`NoExtraction` on an unknown class,
-`UnboundPatternVar` on a rewrite rule whose right-hand side references a
-variable its left-hand side never binds). Run `make all-tests` to verify
-identical output under both compilers.
+picked; extraction whose cost exceeds a 32-bit `int`; and error paths
+(`NoExtraction` on an unknown class, `NegativeCycle` when costs have no
+minimum, `InvalidId` on an id the graph never allocated, `UnboundPatternVar`
+on a rewrite rule whose right-hand side references a variable its left-hand
+side never binds, all leaving the graph unchanged). Run `make all-tests` to
+verify identical output under both compilers.
 
 ## License
 

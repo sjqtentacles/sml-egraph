@@ -61,6 +61,11 @@ sig
 
   val empty : unit -> egraph
 
+  (* Raised with the offending id by `find`, `equivalent`, `canonicalize`,
+     `addEnode`, `merge` and `classNodes` when given an id this graph never
+     allocated. The graph is left unchanged. *)
+  exception InvalidId of id
+
   (* ---- core: union-find, hashcons, congruence ---- *)
 
   (* Canonical representative id of the e-class containing `id` (no path
@@ -112,7 +117,8 @@ sig
      the number of passes actually executed. *)
   val saturate : rule list -> int -> egraph -> egraph * int
 
-  (* A pattern-rhs used a variable not bound by the matched lhs. *)
+  (* A rule's rhs uses a variable its lhs does not bind. `applyRules` checks
+     every rule, whether or not it matches, before changing the graph. *)
   exception UnboundPatternVar of string
 
   (* extract costFn g id -- extract the minimum-cost representative term of
@@ -120,7 +126,12 @@ sig
      children's extracted costs (a simple Bellman-Ford-style relaxation to
      fixpoint; well-defined whenever every reachable class has at least one
      finite-cost e-node, e.g. always true if some nullary e-node is
-     reachable in every cycle of e-classes). *)
+     reachable in every cycle of e-classes). Costs are summed in IntInf, so
+     they cannot overflow. NoExtraction is raised when the class has no
+     finite term or `id` was never allocated. Negative costs are allowed,
+     but if some cycle of e-classes in the graph has negative total cost
+     there is no minimum and NegativeCycle is raised. *)
   exception NoExtraction
+  exception NegativeCycle
   val extract : (string -> int) -> egraph -> id -> term
 end

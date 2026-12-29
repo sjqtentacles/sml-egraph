@@ -201,6 +201,69 @@ struct
       val (bg1, _) = EG.addTerm bg0 (EG.Node ("f", [v "a"]))
       val () = checkRaises "rhs referencing an unbound pattern var raises UnboundPatternVar"
                  (fn () => EG.applyRules [badRule] bg1)
+
+      (* ---------------------------------------------------------- *)
+      val () = section "errors: a bad rule leaves the graph unchanged"
+      fun unbound rules g =
+        (ignore (EG.applyRules rules g); "none") handle EG.UnboundPatternVar s => s
+      val partialRule =
+        { name = "partial", lhs = EG.PNode ("f", [EG.PVar "x"]),
+          rhs = EG.PNode ("g", [EG.PNode ("h", [EG.PVar "x"]), EG.PVar "y"]) }
+      val (bg2, _) = EG.addTerm (EG.empty ()) (EG.Node ("f", [v "a"]))
+      val () = checkString "names the unbound variable" ("y", unbound [partialRule] bg2)
+      val () = checkInt "no stray classes" (2, EG.numClasses bg2)
+      val () = checkInt "no stray e-nodes" (2, EG.numNodes bg2)
+      val wrapRule =
+        { name = "wrap", lhs = EG.PNode ("f", [EG.PVar "x"]),
+          rhs = EG.PNode ("k", [EG.PVar "x"]) }
+      val () = checkString "checked before an earlier good rule is applied"
+                 ("y", unbound [wrapRule, badRule] bg2)
+      val () = checkInt "good rule not applied either" (2, EG.numClasses bg2)
+
+      (* ---------------------------------------------------------- *)
+      val () = section "errors: ids never allocated are rejected"
+      fun invalid f = (ignore (f ()); "none") handle EG.InvalidId i => Int.toString i
+      val ig = EG.empty ()
+      val () = checkString "merge on an empty graph" ("0", invalid (fn () => EG.merge ig 0 1))
+      val () = checkInt "rejected merge creates no class" (0, EG.numClasses ig)
+      val (_, ia) = EG.addTerm ig (v "a")
+      val (_, ib) = EG.addTerm ig (v "b")
+      val () = check "later classes stay distinct" (not (EG.equivalent ig ia ib))
+      val () = checkString "merge: second id" ("2", invalid (fn () => EG.merge ig ia 2))
+      val () = checkString "find" ("~1", invalid (fn () => EG.find ig ~1))
+      val () = checkString "classNodes" ("2", invalid (fn () => EG.classNodes ig 2))
+      val () = checkString "addEnode child"
+                 ("7", invalid (fn () => EG.addEnode ig (EG.ENode ("f", [ia, 7]))))
+      val () = checkString "last allocated id is accepted" ("none", invalid (fn () => EG.find ig 1))
+
+      (* ---------------------------------------------------------- *)
+      val () = section "extraction: large and negative costs"
+      (* d1 = +(x,x), d2 = +(d1,d1), ... d15: 65535 nodes as a term, so the
+         cost 65535 * 40000 = 2621400000 is past a 32-bit int. *)
+      val dg = EG.empty ()
+      fun double (0, i) = i
+        | double (n, i) = double (n - 1, #2 (EG.addEnode dg (EG.ENode ("+", [i, i]))))
+      val top = double (15, #2 (EG.addTerm dg (v "x")))
+      fun termSize (EG.Node (_, ts)) = List.foldl (fn (t, n) => n + termSize t) 1 ts
+      val () = checkInt "cost beyond 32 bits does not overflow"
+                 (65535, termSize (EG.extract (fn _ => 40000) dg top))
+      (* {a, f(a)} in one class: f wraps around to its own class *)
+      val ng = EG.empty ()
+      val (_, na) = EG.addTerm ng (v "a")
+      val (_, nf) = EG.addTerm ng (EG.Node ("f", [v "a"]))
+      val chain = EG.extract (fn s => if s = "f" then ~1 else 0) ng nf
+      val () = check "negative cost without a cycle still extracts"
+                 (chain = EG.Node ("f", [v "a"]))
+      val _ = EG.rebuild (EG.merge ng na nf)
+      (* the call budget turns a runaway relaxation into a failed check *)
+      val calls = ref 0
+      fun budget cost s =
+        (calls := !calls + 1; if !calls > 10000 then raise Fail "runaway" else cost s)
+      val () = check "negative cycle raises NegativeCycle"
+                 ((ignore (EG.extract (budget (fn s => if s = "f" then ~1 else 0)) ng na); false)
+                  handle EG.NegativeCycle => true | Fail _ => false)
+      val () = check "zero-cost cycle extracts the finite term"
+                 (EG.extract (fn _ => 0) ng na = v "a")
     in
       Harness.run ()
     end
