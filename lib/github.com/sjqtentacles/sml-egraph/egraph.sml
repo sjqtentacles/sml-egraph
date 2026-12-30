@@ -23,6 +23,8 @@ struct
 
   exception UnboundPatternVar of string
   exception NoExtraction
+  exception NegativeCycle
+  exception InvalidId of id
 
   type egraph =
     { parent   : (id * id) list ref,       (* non-root ids only *)
@@ -42,10 +44,19 @@ struct
   fun alRemove eq k xs = List.filter (fn (k', _) => not (eq (k', k))) xs
 
   (* ---------------------------------------------------------------- *)
+  (* Ids are allocated densely from 0, so any id outside [0, nextId) was
+     never handed out by this graph. Accepting one would let it collide
+     with a class allocated later. *)
+  fun checkId (g : egraph) (x : id) : unit =
+    if x < 0 orelse x >= !(#nextId g) then raise InvalidId x else ()
+
   fun find (g : egraph) (x : id) : id =
-    case alFind (op =) x (!(#parent g)) of
-      NONE => x
-    | SOME p => if p = x then x else find g p
+    let
+      fun go x =
+        case alFind (op =) x (!(#parent g)) of
+          NONE => x
+        | SOME p => if p = x then x else go p
+    in checkId g x; go x end
 
   fun equivalent g a b = find g a = find g b
 
@@ -230,8 +241,23 @@ struct
 
   fun allRootsOf (g : egraph) = classes g
 
+  fun patVars (PVar v) = [v]
+    | patVars (PNode (_, ps)) = List.concat (List.map patVars ps)
+
+  (* Every rhs variable must be bound by the lhs. Checked before a pass
+     touches the graph, so a bad rule never leaves it half-updated. *)
+  fun checkRule ({ lhs, rhs, ... } : rule) : unit =
+    let val bound = patVars lhs
+    in
+      List.app
+        (fn v =>
+          if List.exists (fn b => b = v) bound then () else raise UnboundPatternVar v)
+        (patVars rhs)
+    end
+
   fun applyRules (rules : rule list) (g : egraph) : egraph * bool =
     let
+      val () = List.app checkRule rules
       val roots = allRootsOf g
       val matches =
         List.concat
@@ -266,13 +292,15 @@ struct
 
   (* ---------------------------------------------------------------- *)
   (* Minimum-cost extraction: Bellman-Ford-style relaxation to fixpoint.
-     costs : root id -> (best cost so far, best e-node witnessing it). *)
+     costs : root id -> (best cost so far, best e-node witnessing it).
+     Costs are summed over the extracted term, whose size can be exponential
+     in the number of classes, so they are kept in IntInf. *)
   fun extract (costFn : string -> int) (g : egraph) (rootId : id) : term =
     let
-      val costs : (id * (int * enode)) list ref = ref []
+      val costs : (id * (IntInf.int * enode)) list ref = ref []
       fun getCost cid = alFind (op =) cid (!costs)
 
-      fun nodeCost (ENode (op_, args)) : int option =
+      fun nodeCost (ENode (op_, args)) : IntInf.int option =
         let val childCosts = List.map (fn a => getCost (find g a)) args
         in
           if List.exists (fn NONE => true | _ => false) childCosts
@@ -281,7 +309,7 @@ struct
             SOME
               (List.foldl
                  (fn (SOME (c, _), acc) => c + acc | (NONE, _) => raise Fail "impossible")
-                 (costFn op_)
+                 (IntInf.fromInt (costFn op_))
                  childCosts)
         end
 
@@ -318,11 +346,20 @@ struct
               (classes g)
         in !changed end
 
-      fun fixpt () = if roundOnce () then fixpt () else ()
+      (* A minimum-cost term never needs to repeat a class along a path, so
+         its height is at most the number of classes and that many rounds
+         suffice. An improvement after that can only come from a cycle of
+         classes whose total cost is negative, which has no minimum. *)
+      fun fixpt left =
+        if not (roundOnce ()) then ()
+        else if left = 0 then raise NegativeCycle
+        else fixpt (left - 1)
+
+      fun checkRoot () = checkId g rootId handle InvalidId _ => raise NoExtraction
 
       fun build cid =
         case getCost (find g cid) of
           NONE => raise NoExtraction
         | SOME (_, ENode (op_, args)) => Node (op_, List.map build args)
-    in fixpt (); build rootId end
+    in checkRoot (); fixpt (numClasses g); build rootId end
 end
